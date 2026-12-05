@@ -306,7 +306,8 @@ const ORPHELIN = PROF.actif && !PRENOMS.includes(PROF.actif) ? PROF.actif : '';
 const CLE = cleDe(PROF.actif);
 const D = JSON.parse((PROF.actif && localStorage.getItem(CLE)) || '{"log":{}}');
 const CARNET = (window.CARNET || {})[PROF.actif] || {}; // séances d'avant l'app, en lecture seule
-D.log ||= {}; D.notes ||= {}; D.seances ||= {}; D.poids ||= {}; D.alt ||= {}; // alt : { 'date|séance': { id prévu: id de l'alternative } }
+D.log ||= {}; D.notes ||= {}; D.seances ||= {}; D.poids ||= {}; D.alt ||= {}; D.saut ||= {}; // saut : { 'date|séance': [index des exercices passés] }
+D.alt ||= {}; // alt : { 'date|séance': { id prévu: id de l'alternative } }
 const sauver = () => PROF.actif && localStorage.setItem(CLE, JSON.stringify(D));
 // séances perdues (icône réinstallée le 10/11), remises une seule fois, sans écraser une saisie existante
 const RATTRAPAGE = {
@@ -505,7 +506,8 @@ function etapes(s) {
   }
   return out;
 }
-const faite = (s, st) => !!(duJour(s, L(s)[st.i])[st.k] || [])[2];
+const passe = (s, i) => (D.saut[AUJ + '|' + s] || []).includes(i);
+const faite = (s, st) => passe(s, st.i) || !!(duJour(s, L(s)[st.i])[st.k] || [])[2];
 const exFini = (s, i) => etapes(s).filter(st => st.i === i).every(st => faite(s, st));
 const nbFaits = s => P[s].filter((e, i) => exFini(s, i)).length;
 const commencee = s => etapes(s).some(st => faite(s, st));
@@ -706,9 +708,9 @@ function vSeance() {
   const s = etat.s, l = L(s), n = nbFaits(s);
   let liste = '';
   const ligne = i => { const e = l[i], prec = derniere(s, e), ok = exFini(s, i);
-    const fait = duJour(s, e).filter(x => x && x[2]).length;
-    const sous = (e.orig ? `À la place de ${e.orig.n.toLowerCase()}, ` : '') + `${nbSeries(e)} × ${e.lo}-${e.hi}` + (fait && !ok ? `, ${fait} faite${fait > 1 ? 's' : ''}` : prec ? `, dernière fois ${resume(prec.slice(0, 1))}` : '');
-    return `<button class="ligne" data-a="exo" data-i="${i}"><span class="rond ${ok ? 'ok' : ''}">${ok ? '✓' : i + 1}</span>
+    const fait = duJour(s, e).filter(x => x && x[2]).length, pas = passe(s, i);
+    const sous = (e.orig ? `À la place de ${e.orig.n.toLowerCase()}, ` : '') + `${nbSeries(e)} × ${e.lo}-${e.hi}` + (pas ? ', passé pour aujourd’hui' : fait && !ok ? `, ${fait} faite${fait > 1 ? 's' : ''}` : prec ? `, dernière fois ${resume(prec.slice(0, 1))}` : '');
+    return `<button class="ligne" data-a="exo" data-i="${i}"><span class="rond ${ok ? 'ok' : ''}">${pas ? '–' : ok ? '✓' : i + 1}</span>
       <span class="txt"><b>${e.n}</b><small>${sous}</small></span><span class="chev">›</span></button>`; };
   for (let i = 0; i < l.length; i++) {
     if (l[i].ss && l[i + 1] && l[i + 1].ss === l[i].ss) { liste += `<div class="paire"><p>Superset : enchaîne les deux</p>${ligne(i)}${ligne(i + 1)}</div>`; i++; }
@@ -786,7 +788,7 @@ function vExo() {
       <input id="r" inputmode="numeric" value="${v.r}" aria-label="Répétitions">
       <button data-a="pas" data-c="r" data-d="1" aria-label="Une rep de plus">+</button></div></div>
     <div class="actions-exo">
-      ${dejaFaite ? '<button class="retirer" data-a="retirer">Retirer cette série</button>' : '<span></span>'}
+      <span>${dejaFaite ? '<button class="retirer" data-a="retirer">Retirer cette série</button> ' : ''}<button class="retirer" data-a="passer">${passe(s, st.i) ? 'Ne plus passer cet exercice' : 'Passer cet exercice'}</button></span>
       <button class="mini" data-a="mouv" data-id="${e.id}">Ma progression ›</button>
     </div>
     <details><summary>Technique</summary><ul>${(TECH[e.id] || []).map(t => `<li>${t}</li>`).join('')}</ul></details>
@@ -1040,6 +1042,10 @@ const ACTIONS = {
     inp.dispatchEvent(new Event('input')); navigator.vibrate?.(8); },
   poids: () => { const v = num(document.getElementById('pc').value); if (!v) return document.getElementById('pc').focus();
     D.poids[AUJ] = v; sauver(); rendre(); },
+  passer: () => { const s = etat.s, E = etapes(s), i = E[etat.pos].i, k = AUJ + '|' + s, l = (D.saut[k] ||= []);
+    if (l.includes(i)) { l.splice(l.indexOf(i), 1); if (!l.length) delete D.saut[k]; sauver(); return rendre(); }
+    l.push(i); const m = (D.seances[k] ||= { t0: Date.now() }); m.t1 = Date.now(); sauver(); navigator.vibrate?.(15);
+    const n = E.findIndex(st => !faite(s, st)); n < 0 ? aller('bilan', { d: AUJ }, true) : aller('exo', { pos: n }, true); },
   retirer: () => { const s = etat.s, st = etapes(s)[etat.pos], j = duJour(s, L(s)[st.i]);
     if (j[st.k]) j[st.k][2] = 0; sauver(); rendre(); },
   valider: () => {
@@ -1047,6 +1053,7 @@ const ACTIONS = {
     const s = etat.s, E = etapes(s), st = E[etat.pos], e = L(s)[st.i];
     const kg = num(document.getElementById('kg').value), r = Math.round(num(document.getElementById('r').value));
     if (!r) return document.getElementById('r').focus();
+    const sk = D.saut[AUJ + '|' + s]; if (sk && sk.includes(st.i)) sk.splice(sk.indexOf(st.i), 1);
     const deja = faite(s, st);
     const j = ((D.log[cle(s, e)] ||= {})[AUJ] ||= []);
     for (let k = 0; k <= st.k; k++) j[k] ||= ['', '', 0];
